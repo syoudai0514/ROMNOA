@@ -13,24 +13,37 @@ jobs:
     timeout-minutes: 3
     steps:
       - name: Refresh feeds
-        run: curl -fsS --max-time 60 "https://romnoa.vercel.app/api/yahoo?record=1"
+        run: curl --fail-with-body -sS --max-time 60 "https://romnoa.vercel.app/api/yahoo?record=1"
 
+  index:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency:
+      group: roundup-index
+      cancel-in-progress: false
+    steps:
       - name: Build historical roundup index
-        run: curl -fsS --max-time 55 "https://romnoa.vercel.app/api/search?index=1"
+        run: curl --fail-with-body -sS --max-time 55 "https://romnoa.vercel.app/api/search?index=1"
 
   backfill:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    concurrency:
+      group: roundup-index
+      cancel-in-progress: false
     steps:
       - name: Continue historical roundup indexing
         shell: bash
         run: |
           for batch in $(seq 1 800); do
-            result=$(curl -fsS --retry 2 --max-time 55 "https://romnoa.vercel.app/api/search?index=1") || exit 1
+            result=$(curl --fail-with-body -sS --max-time 55 "https://romnoa.vercel.app/api/search?index=1") || { echo "$result"; exit 1; }
             echo "$result"
             if echo "$result" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("complete") else 1)'; then
-              break
+              exit 0
             fi
             sleep 3
           done
+          echo "Historical index backfill did not complete within the batch limit" >&2
+          exit 1

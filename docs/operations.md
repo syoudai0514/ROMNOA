@@ -1,5 +1,9 @@
 # 運用・障害対応
 
+## Record news が失敗する場合（SEARCH13）
+
+Actionsの `record` はYahoo新着、`index` は定期の過去記事索引、`backfill` は手動索引。索引の503には失敗した配信元・年月・ページ・固定エラーコードが出る。archive_http_* / archive_fetch_failed / archive_read_failed は配信元取得、archive_structure_changed / archive_invalid_metadata は解析・データ、archive_page_write_failed / archive_progress_* / archive_storage_unavailable はBlob・進捗を確認する。破損進捗を削除・初期化せず、バックアップと原因確認後に復旧する。部分失敗でも成功側の保存済み位置を維持し次回再開する。両方完了前やバッチ上限到達をバックフィル成功と扱わない。
+
 ## 起動と検証
 
 Node.js 24 / npm。`npm ci` → `npm run dev`。本番相当ビルドは `npm run build`。通常のVite previewは静的ファイルの確認用でありAPIの運用サーバーではない。
