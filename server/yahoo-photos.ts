@@ -7,7 +7,7 @@ import { voisGallery } from "./vois-gallery.js";
 import { dailyGallery } from "./daily-gallery.js";
 import { nikkansportsGallery } from "./nikkansports-gallery.js";
 import { declaredGallery } from "./declared-gallery.js";
-import { oriconGallery } from "./oricon-gallery.js";
+import { oriconGallery, oriconPhotoTarget } from "./oricon-gallery.js";
 import { entameGallery, entamePhotoKey } from "./entame-gallery.js";
 import { mdprGallery } from "./mdpr-gallery.js";
 import { bunshunGallery } from "./bunshun-gallery.js";
@@ -34,6 +34,7 @@ import {
   yahooPhotoGallerySchema,
   yahooSocialGallerySchema,
   embeddedPostSchema,
+  MAX_GALLERY_PAGES,
   type YahooPhotoMetadata,
   type YahooPhotoGallery,
   type YahooSocialGallery,
@@ -69,8 +70,8 @@ const galleryDataSchema = z.object({
   posts: z.array(embeddedPostSchema).max(12).optional(),
   picture: yahooPictureSchema,
   pictures: z.array(yahooPictureSchema).max(80).optional(),
-  pages: z.array(photoFeatureSchema.shape.url).min(1).max(80),
-  thumbnails: z.array(photoThumbnailSchema).max(80).default([]),
+  pages: z.array(photoFeatureSchema.shape.url).min(1).max(MAX_GALLERY_PAGES),
+  thumbnails: z.array(photoThumbnailSchema).max(MAX_GALLERY_PAGES).default([]),
   title: z.string().max(500),
 });
 const socialDataSchema = z.object({
@@ -570,8 +571,13 @@ export class MemoryPhotoCache implements PhotoCache {
 function cacheAdapter(): PhotoCache {
   if (!process.env.VERCEL) return new MemoryPhotoCache();
   const cache = getCache({ namespace: "romnoa-yahoo-photos-v35" });
-  // Refresh galleries previously cached as a single SmartFLASH preview.
-  const key = (url: string) => smartFlashPosition(new URL(url)) ? `smartflash-slides:${url}` : url;
+  // Refresh affected galleries previously cached as a single image.
+  const key = (url: string) => {
+    const page = new URL(url);
+    if (smartFlashPosition(page)) return `smartflash-slides:${url}`;
+    if (oriconPhotoTarget(page)) return `oricon-roster:${url}`;
+    return url;
+  };
   return {
     async get(k) {
       const p = entrySchema.safeParse(await cache.get(key(k)));

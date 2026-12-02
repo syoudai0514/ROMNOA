@@ -155,6 +155,9 @@ export const embeddedPostSchema = z.object({
     .max(2048)
     .refine((s) => socialPostUrl(s)?.url === s),
 });
+// Event galleries can include more than 80 numbered photo pages.
+export const MAX_GALLERY_PAGES = 200;
+
 export const yahooPhotoGallerySchema = z.object({
   ...common,
   kind: z.literal("gallery"),
@@ -163,8 +166,8 @@ export const yahooPhotoGallerySchema = z.object({
   featureUrl: photoFeatureSchema.shape.url,
   pageUrl: photoFeatureSchema.shape.url,
   picture: yahooPictureSchema,
-  pages: z.array(photoFeatureSchema.shape.url).min(1).max(80),
-  thumbnails: z.array(photoThumbnailSchema).max(80).default([]),
+  pages: z.array(photoFeatureSchema.shape.url).min(1).max(MAX_GALLERY_PAGES),
+  thumbnails: z.array(photoThumbnailSchema).max(MAX_GALLERY_PAGES).default([]),
   title: z.string().max(500),
 });
 export type YahooPhotoGallery = z.infer<typeof yahooPhotoGallerySchema>;
