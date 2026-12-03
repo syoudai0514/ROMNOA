@@ -109,6 +109,7 @@ export function readerLinkUrl(raw: string, base?: string): string | null {
 export const readerDocumentSchema = z
   .object({
     schemaVersion: z.literal(3),
+    imgurLinksChecked: z.literal(true).optional(),
     pageKind: z.enum(["article", "roundup"]),
     links: z
       .array(
@@ -185,6 +186,19 @@ export const readerDocumentSchema = z
   });
 export type ReaderDocument = z.infer<typeof readerDocumentSchema>;
 
+export function imgurPhotoPage(raw: string) {
+  const link = readerLinkUrl(raw);
+  if (!link) return null;
+  const u = new URL(link);
+  if (
+    !["imgur.com", "www.imgur.com", "i.imgur.com"].includes(u.hostname) ||
+    u.search ||
+    !/^\/[A-Za-z0-9]{5,12}\/?$/.test(u.pathname)
+  )
+    return null;
+  return `https://imgur.com${u.pathname.replace(/\/$/, "")}`;
+}
+
 export function readerImageFromLink(
   raw: string,
   sourceId: string,
@@ -192,25 +206,12 @@ export function readerImageFromLink(
 ) {
   const direct = readerImageUrl(raw, sourceId);
   if (direct) return direct;
-  try {
-    const u = new URL(raw);
-    if (
-      !/^https?:$/.test(u.protocol) ||
-      !["imgur.com", "www.imgur.com", "i.imgur.com"].includes(u.hostname) ||
-      u.port ||
-      u.username ||
-      u.password ||
-      u.search ||
-      !/^\/[A-Za-z0-9]{5,12}$/.test(u.pathname)
-    )
-      return null;
-    for (const hint of hints) {
-      const image = readerImageUrl(hint, sourceId);
-      if (image && image.startsWith(`https://i.imgur.com${u.pathname}.`))
-        return image;
-    }
-  } catch {
-    /* invalid URL */
+  const page = imgurPhotoPage(raw);
+  if (!page) return null;
+  const prefix = `${page.replace("https://imgur.com/", "https://i.imgur.com/")}.`;
+  for (const hint of hints) {
+    const image = readerImageUrl(hint, sourceId);
+    if (image?.startsWith(prefix)) return image;
   }
   return null;
 }
@@ -230,4 +231,18 @@ export function readerPictures(document: ReaderDocument) {
     }
   }
   return pictures;
+}
+
+// Only inspect single-photo links from the extracted body. Existing file
+// URLs already provide enough evidence and need no network request.
+export function unresolvedImgurPages(document: ReaderDocument) {
+  if (document.imgurLinksChecked || document.pageKind !== "article") return [];
+  const known = readerPictures(document).map((picture) => picture.url);
+  if (known.length >= 80 || document.blocks.length >= 600) return [];
+  const pages = new Set<string>();
+  for (const link of document.links) {
+    const page = imgurPhotoPage(link.url);
+    if (page && !readerImageFromLink(page, document.sourceId, known)) pages.add(page);
+  }
+  return [...pages];
 }

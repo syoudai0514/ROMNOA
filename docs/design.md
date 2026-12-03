@@ -61,7 +61,7 @@ X画像はpbs.twimg.comの/media/画像ファイル、またはformat=jpg/png/we
 
 本文のa要素だけでなく、アンカー外のプレーン画像URLも画像ブロックへ追加する。既存の広告/非表示/関連記事の除外を先に適用し、無関係なアンカーのラベルから画像を推測しない。同じ画像はURLで重複排除し80枚まで。
 
-imgur.com/www.imgur.com/i.imgur.comの単一ファイル（5〜12文字の英数字ID＋jpg/jpeg/png/gif/webp、クエリ・認証情報・ポートなし）をhttps://i.imgur.comへ正規化する。IDの大文字小文字を維持する。album/gallery/任意パス/SVG/取得先指定パラメータは拒否。拡張子なしのページURLは本文で同じIDの画像ファイルが確認できた場合だけ対応付ける。ImgurのHTMLや広告・SDKを読み込まず、CSPへ追加するのは画像用i.imgur.comだけ。
+imgur.com/www.imgur.com/i.imgur.comの単一ファイル（5〜12文字の英数字ID＋jpg/jpeg/png/gif/webp、クエリ・認証情報・ポートなし）をhttps://i.imgur.comへ正規化する。IDの大文字小文字を維持する。album/gallery/任意パス/SVG/取得先指定パラメータは拒否。拡張子なしの単一投稿URLは、本文内に同じIDのファイルがなければ、サーバーで投稿ページのcanonicalとog:imageを照合する。同じIDのファイルが画像CDNからリダイレクトなしで返る場合に表示する。確認は最大8件・6.5秒で、既存の本文キャッシュにも画像情報を補完する。CSPの表示先は画像用i.imgur.comのみ。
 
 readerPicturesは既存の本文画像と検証済みlinksから表示画像を構築する。型の変更はないためschemaVersion=3とRuntime Cache v3を維持し、既に取得した記事と親リンク認可を破棄しない。既存の端末キャッシュ内の画像リンクも自動表示する。
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { cacheReader, cachedReader } from "./reader-cache";
-import { readerDocumentSchema, type ReaderDocument } from "./reader-model";
+import { readerDocumentSchema, unresolvedImgurPages, type ReaderDocument } from "./reader-model";
 
 export function useReader(
   id: string,
@@ -32,7 +32,6 @@ export function useReader(
       const cached = await cachedReader(id);
       if (cancelled) return;
       if (cached) {
-        clearTimeout(timeout);
         setState({
           id,
           document: cached,
@@ -40,7 +39,10 @@ export function useReader(
           error: "",
           storageError: false,
         });
-        return;
+        if (!navigator.onLine || !unresolvedImgurPages(cached).length) {
+          clearTimeout(timeout);
+          return;
+        }
       }
       try {
         const url = `/api/reader?article=${encodeURIComponent(id)}${from ? `&from=${encodeURIComponent(from)}` : ""}${collection ? `&collection=${encodeURIComponent(collection)}` : ""}${saved ? "&saved=1" : ""}`;
@@ -75,7 +77,7 @@ export function useReader(
             storageError: !stored,
           });
       } catch (e) {
-        if (!cancelled)
+        if (!cancelled && !cached)
           setState({
             id,
             document: null,

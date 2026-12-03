@@ -1,3 +1,4 @@
+import { resolveReaderImgurImages } from "./reader-imgur.js";
 import { fetchArticleHtml } from "./article-html.js";
 import { readerVideoUrl, socialPostUrl, youtubeVideo } from "../src/lib/reader-media.js";
 import { discoveryService } from "./discovery.js";
@@ -10,6 +11,7 @@ import {
   readerDocumentSchema,
   readerImageUrl,
   readerImageFromLink,
+  imgurPhotoPage,
   readerLinkUrl,
   type ReaderDocument,
 } from "../src/lib/reader-model.js";
@@ -353,7 +355,7 @@ export function extractArticle(
           const youtube = youtubeVideo(raw);
           if (youtube && links.size < 40) links.set(youtube.url, { url: youtube.url, title: "YouTubeの動画" });
           if (image) addImage(image);
-          if ((image || video) && links.size < 40)
+          if ((image || video || imgurPhotoPage(raw)) && links.size < 40)
             links.set(raw, { url: raw, title: raw });
         }
       return;
@@ -612,8 +614,12 @@ export class ReaderService {
       old.document.articleId === id &&
       now - Date.parse(old.document.fetchedAt) >= -60_000 &&
       now - Date.parse(old.document.fetchedAt) < MAX_AGE
-    )
-      return old.document;
+    ) {
+      const document = await resolveReaderImgurImages(old.document);
+      if (document !== old.document)
+        await this.cache.set(id, { ...old, document }).catch(() => undefined);
+      return document;
+    }
     if (old && !old.document && now - old.checkedAt < 60_000)
       throw new ReaderError(
         "unavailable",
@@ -661,7 +667,7 @@ export class ReaderService {
       };
     }
     try {
-      const document = await this.load(article);
+      const document = await resolveReaderImgurImages(await this.load(article));
       try {
         await this.cache.set(id, { checkedAt: now, document });
       } catch {
