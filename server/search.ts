@@ -1,4 +1,4 @@
-import { roundupIndex, parseArchiveCursor } from "./roundup-index.js";
+import { roundupIndex, parseArchiveCursor, indexFailureCode } from "./roundup-index.js";
 import { validDay, japanDay } from "../src/lib/discovery-model.js";
 import { createHash } from "node:crypto";
 import { getCache } from "@vercel/functions";
@@ -440,10 +440,13 @@ export async function handleSearch(
         { status: 400, headers },
       );
     try {
-      return Response.json(await roundupIndex.record(), { headers });
-    } catch {
+      const result = await roundupIndex.record();
+      return Response.json(result, { status: result.failures.length ? 503 : 200, headers });
+    } catch (error) {
+      const code = indexFailureCode(error);
+      console.error("ROMNOA roundup_index_failed", { code });
       return Response.json(
-        { error: "索引の更新を完了できませんでした。次回再試行します。" },
+        { error: "索引の更新を完了できませんでした。次回再試行します。", code },
         { status: 503, headers },
       );
     }
