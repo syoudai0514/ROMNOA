@@ -1,5 +1,9 @@
 # ROMNOA 正本設計
 
+## 過去記事索引のバックグラウンド処理（ADR019 / SEARCH13）
+
+`roundup-index/v1/progress.json` version 2は配信元別の年月・ページ（完了はnull）と更新時刻を保持する。旧cursorから移行し、互換cursorも保存する。片方が失敗しても他方は最大4巡・約24秒の予算で進む。ページをBlobに永続保存してから進捗を保存し、破損・読込・書込障害を成功扱いしない。両方が完了時のみcomplete。部分失敗の503には配信元・位置・固定エラーコードを返す。Yahoo記録ジョブは独立し、定期索引と手動バックフィルを直列化する。
+
 ## 構成
 
 React 19 / TypeScript / Vite / Tailwind CSS 4。Vercel Node.js 24の `GET /api/articles`・`GET /api/reader?article=<記事ID>[&from=<元記事ID>]` とUIを分離する。外部DB・ユーザー登録・AI・広告SDKは導入しない。個人用プレビューをVercel Authenticationで保護する。

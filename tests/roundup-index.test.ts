@@ -184,12 +184,75 @@ it("checkpoints background indexing and resumes at the next month rather than st
   expect(second.cursor).toBe("2026-03:1:1");
 });
 
+it("retains the failed source while the other advances across months, then resumes", async () => {
+  const storage = store();
+  let clock = now(), fail = true;
+  const load = vi.fn(async (source: string) => {
+    if (source === "hamusoku" && fail) throw Error("network");
+    return { articles: [], next: false };
+  });
+  const first = await new RoundupIndex(storage, load, () => clock).record();
+  expect(first).toMatchObject({ pages: 4, complete: false, positions: {
+    hamusoku: { month: "2026-11", page: 1 }, alfalfa: { month: "2026-07", page: 1 },
+  }, failures: [{ source: "hamusoku", month: "2026-11", page: 1, code: "archive_fetch_failed" }] });
+  expect(load.mock.calls.filter(([s]) => s === "hamusoku")).toHaveLength(1);
+  clock += 4000; fail = false;
+  expect(await new RoundupIndex(storage, load, () => clock).record()).toMatchObject({
+    pages: 8, failures: [], positions: {
+      hamusoku: { month: "2026-07", page: 1 }, alfalfa: { month: "2026-03", page: 1 },
+    },
+  });
+});
+
+it("does not advance beyond a failed page or checkpoint write", async () => {
+  const storage = store(), write = storage.write.getMockImplementation()!;
+  let failPage = true, failProgress = false, clock = now();
+  storage.write.mockImplementation(async (k, v) => {
+    if (failPage && k.includes("/hamusoku/")) throw Error("storage");
+    if (failProgress && k.endsWith("/progress.json")) throw Error("storage");
+    return write(k, v);
+  });
+  const index = new RoundupIndex(storage, async () => ({articles: [], next: false}), () => clock);
+  const first = await index.record();
+  expect(first.failures).toEqual([{source: "hamusoku", month: "2026-11", page: 1, code: "archive_page_write_failed"}]);
+  expect(first.positions.hamusoku).toEqual({month: "2026-11", page: 1});
+  const checkpoint = await storage.read("roundup-index/v1/progress.json");
+  failPage = false; failProgress = true; clock += 4000;
+  await expect(index.record()).rejects.toThrow("archive_progress_write_failed");
+  expect(await storage.read("roundup-index/v1/progress.json")).toBe(checkpoint);
+  failProgress = false; clock += 4000;
+  expect((await index.record()).positions.hamusoku).toEqual({month: "2026-07", page: 1});
+});
+
+it("migrates the legacy cursor, preserves a completed source and rejects invalid progress", async () => {
+  const storage = store(), path = "roundup-index/v1/progress.json";
+  await storage.write(path, JSON.stringify({cursor: "2005-01:2:0", at: now() - 4000}));
+  const load = vi.fn(async () => ({articles: [], next: false}));
+  const index = new RoundupIndex(storage, load, now);
+  expect(await index.record()).toMatchObject({complete: true, positions: {hamusoku: null, alfalfa: null}, failures: []});
+  expect(load.mock.calls).toHaveLength(1);
+  await storage.write(path, JSON.stringify({cursor: "bogus", at: now()}));
+  await expect(index.record()).rejects.toThrow("archive_progress_invalid");
+  storage.read.mockRejectedValueOnce(Error("unavailable"));
+  await expect(index.record()).rejects.toThrow("archive_progress_read_failed");
+});
+
 import {
   SearchService,
   MemorySearchCache,
   handleSearch,
 } from "../server/search";
 import { roundupIndex } from "../server/roundup-index";
+it("reports partial index failure as 503 with its position", async () => {
+  const positions = {hamusoku: {month: "2026-11", page: 1}, alfalfa: null};
+  const failures = [{source: "hamusoku" as const, month: "2026-11", page: 1, code: "archive_http_503"}];
+  const record = vi.spyOn(roundupIndex, "record").mockResolvedValue({pages: 1, cursor: "2026-11:1:1", positions, complete: false, failures, paused: false});
+  try {
+    const response = await handleSearch(new Request("https://app.test/api/search?index=1"));
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({positions, failures, complete: false});
+  } finally { record.mockRestore(); }
+});
 it("registers only returned archive matches for reader authorization and rejects out-of-range cursors", async () => {
   const search = vi.spyOn(roundupIndex, "search").mockResolvedValue({
     query: "美脚",

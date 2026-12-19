@@ -27,6 +27,32 @@ const pageSchema = z.object({
   at: z.number(),
 });
 type Page = z.infer<typeof pageSchema>;
+const positionSchema = z.object({ month: z.string(), page: z.number().int().min(1).max(9999) });
+const positionsSchema = z.object({
+  hamusoku: positionSchema.nullable(),
+  alfalfa: positionSchema.nullable(),
+});
+type Positions = z.infer<typeof positionsSchema>;
+type Position = z.infer<typeof positionSchema>;
+type IndexSource = keyof Positions;
+const indexSources: IndexSource[] = ["hamusoku", "alfalfa"];
+const progressSchema = z.object({ version: z.literal(2), positions: positionsSchema, at: z.number().finite() });
+const legacyProgressSchema = z.object({ cursor: z.string().nullable(), at: z.number().finite() });
+class IndexFailure extends Error {
+  constructor(readonly code: string) { super(code); }
+}
+export function indexFailureCode(error: unknown) {
+  return error instanceof IndexFailure ? error.code : "archive_index_unexpected";
+}
+function earlier(month: string): Position | null {
+  return month > FIRST_ARCHIVE_MONTH ? { month: previousMonth(month), page: 1 } : null;
+}
+function legacyCursor(positions: Positions) {
+  const month = indexSources.flatMap((s) => positions[s]?.month || []).sort().pop();
+  if (!month) return null;
+  // An older deployment can safely repeat pages, but must never skip unfinished ones.
+  return archiveCursor(month, indexSources.map((s) => positions[s]?.month === month ? positions[s]!.page : 1));
+}
 export function previousMonth(month: string) {
   const date = new Date(`${month}-01T00:00:00Z`);
   date.setUTCMonth(date.getUTCMonth() - 1);
@@ -100,7 +126,7 @@ export async function fetchArchivePage(
         "User-Agent": "ROMNOA/0.1 (+https://github.com/syoudai0514/ROMNOA)",
       },
     },
-  );
+  ).catch(() => { throw new IndexFailure("archive_fetch_failed"); });
   if (res.status === 404 || res.status === 410) {
     await res.body?.cancel();
     return { articles: [], next: false };
@@ -111,7 +137,7 @@ export async function fetchArchivePage(
     !/text\/html/.test(res.headers.get("content-type") || "")
   ) {
     await res.body?.cancel();
-    throw Error("archive_unavailable");
+    throw new IndexFailure(!res.ok ? `archive_http_${res.status}` : "archive_invalid_response");
   }
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -121,23 +147,26 @@ export async function fetchArchivePage(
       const p = await reader.read();
       if (p.done) break;
       size += p.value.length;
-      if (size > 2_000_000) throw Error("archive_too_large");
+      if (size > 2_000_000) throw new IndexFailure("archive_too_large");
       chunks.push(p.value);
     }
+  } catch (error) {
+    if (error instanceof IndexFailure) throw error;
+    throw new IndexFailure("archive_read_failed");
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
-  return parseArchivePage(
-    Buffer.concat(chunks).toString("utf8"),
-    source,
-    month,
-    page,
-  );
+  try {
+    return parseArchivePage(Buffer.concat(chunks).toString("utf8"), source, month, page);
+  } catch {
+    throw new IndexFailure("archive_structure_changed");
+  }
 }
 export class RoundupIndex {
   private pages = new Map<string, Page>();
   private pending = new Map<string, Promise<Page>>();
+  private persisted = new WeakSet<Page>();
   constructor(
     private store: ArchiveStore | null = null,
     private load = fetchArchivePage,
@@ -171,20 +200,24 @@ export class RoundupIndex {
           const raw = await this.store.read(key);
           const parsed = raw && pageSchema.safeParse(JSON.parse(raw));
           if (parsed && parsed.success && fresh(parsed.data)) {
+            this.persisted.add(parsed.data);
             this.remember(key, parsed.data);
             return parsed.data;
           }
         } catch {
           /* Fetch the public index if optional storage is unavailable. */
         }
-      const p = pageSchema.parse({
-        ...(await this.load(source, month, page)),
-        at: this.now(),
+      const loaded = await this.load(source, month, page).catch((error) => {
+        throw error instanceof IndexFailure ? error : new IndexFailure("archive_fetch_failed");
       });
+      const parsed = pageSchema.safeParse({ ...loaded, at: this.now() });
+      if (!parsed.success) throw new IndexFailure("archive_invalid_metadata");
+      const p = parsed.data;
       this.remember(key, p);
       if (this.store)
         try {
           await this.store.write(key, JSON.stringify(p));
+          this.persisted.add(p);
         } catch {
           console.error("ROMNOA roundup_index_write_failed");
         }
@@ -310,49 +343,87 @@ export class RoundupIndex {
     };
   }
   async record() {
-    if (!this.store) throw Error("archive_storage_unavailable");
+    if (!this.store) throw new IndexFailure("archive_storage_unavailable");
     const path = "roundup-index/v1/progress.json";
-    let cursor = archiveCursor(japanDay(this.now()).slice(0, 7));
+    const month = japanDay(this.now()).slice(0, 7);
+    let positions: Positions = { hamusoku: { month, page: 1 }, alfalfa: { month, page: 1 } };
+    let raw: string | null;
     try {
-      const raw = await this.store.read(path);
-      if (raw) {
-        const d = JSON.parse(raw);
-        if (d.at && this.now() - d.at < 3000)
-          return { cursor: d.cursor, paused: true };
-        if (d.cursor) cursor = d.cursor;
-        else return { cursor: null, complete: true };
-      }
+      raw = await this.store.read(path);
     } catch {
-      /* Begin the index if no checkpoint exists. */
+      throw new IndexFailure("archive_progress_read_failed");
+    }
+    let at = 0;
+    if (raw !== null) {
+      try {
+        const data = JSON.parse(raw);
+        if (data?.version === 2) {
+          const progress = progressSchema.parse(data);
+          positions = progress.positions;
+          at = progress.at;
+          for (const s of indexSources) {
+            const p = positions[s];
+            if (p) parseArchiveCursor(archiveCursor(p.month, [p.page, 0]), FIRST_ARCHIVE_MONTH, month);
+          }
+        } else {
+          const progress = legacyProgressSchema.parse(data);
+          if (data?.version !== undefined) throw Error("unknown_progress_version");
+          at = progress.at;
+          if (progress.cursor === null) positions = { hamusoku: null, alfalfa: null };
+          else {
+            const c = parseArchiveCursor(progress.cursor, FIRST_ARCHIVE_MONTH, month);
+            for (const [i, s] of indexSources.entries()) {
+              positions[s] = c.pages[i] ? { month: c.month, page: c.pages[i] } : earlier(c.month);
+            }
+          }
+        }
+      } catch {
+        throw new IndexFailure("archive_progress_invalid");
+      }
     }
     const started = this.now();
     let pages = 0;
+    const failures: { source: IndexSource; month: string; page: number; code: string }[] = [];
+    const blocked = new Set<IndexSource>();
+    const result = (paused = false) => ({ pages, cursor: legacyCursor(positions), positions, complete: indexSources.every((s) => positions[s] === null), failures, paused });
+    if (result().complete) return result();
+    if (at && started >= at && started - at < 3000) return result(true);
     for (let i = 0; i < 4 && this.now() - started < 24000; i++) {
-      const c = parseArchiveCursor(
-        cursor,
-        FIRST_ARCHIVE_MONTH,
-        japanDay(this.now()).slice(0, 7),
-      );
-      const rows = await Promise.all(
-        sources.map((s, j) =>
-          c.pages[j] ? this.page(s, c.month, c.pages[j]) : null,
-        ),
-      );
-      pages += rows.filter(Boolean).length;
-      const next = c.pages.map((p, j) => (p && rows[j]?.next ? p + 1 : 0));
-      const following = next.some(Boolean)
-        ? archiveCursor(c.month, next)
-        : c.month > FIRST_ARCHIVE_MONTH
-          ? archiveCursor(previousMonth(c.month))
-          : null;
-      await this.store.write(
-        path,
-        JSON.stringify({ cursor: following, at: this.now() }),
-      );
-      if (!following) return { pages, cursor: null, complete: true };
-      cursor = following;
+      const active = indexSources.filter((s) => positions[s] && !blocked.has(s));
+      if (!active.length) break;
+      const rows = await Promise.all(active.map(async (source) => {
+        const p = positions[source]!;
+        try {
+          const data = await this.page(source, p.month, p.page);
+          if (!this.persisted.has(data)) {
+            try {
+              await this.store!.write(`roundup-index/v1/${source}/${p.month}/${p.page}.json`, JSON.stringify(data));
+              this.persisted.add(data);
+            } catch { throw new IndexFailure("archive_page_write_failed"); }
+          }
+          if (data.next && p.page === 9999) throw new IndexFailure("archive_page_limit");
+          return { source, next: data.next ? { month: p.month, page: p.page + 1 } : earlier(p.month) };
+        } catch (error) {
+          const failure = { source, ...p, code: indexFailureCode(error) };
+          failures.push(failure);
+          blocked.add(source);
+          console.error("ROMNOA roundup_index_record_failed", failure);
+          return null;
+        }
+      }));
+      const next = { ...positions };
+      let advanced = 0;
+      for (const row of rows) if (row) { next[row.source] = row.next; advanced++; }
+      if (!advanced) break;
+      try {
+        await this.store.write(path, JSON.stringify({ version: 2, positions: next, cursor: legacyCursor(next), at: this.now() }));
+      } catch {
+        throw new IndexFailure("archive_progress_write_failed");
+      }
+      positions = next;
+      pages += advanced;
     }
-    return { pages, cursor, complete: false };
+    return result();
   }
 }
 export const roundupIndex = new RoundupIndex(
