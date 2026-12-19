@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      backfill:
+        description: Continue indexing until the full historical archive is complete
+        type: boolean
+        default: true
 permissions: {}
 jobs:
   record:
@@ -16,7 +21,7 @@ jobs:
         run: curl --fail-with-body -sS --max-time 60 "https://romnoa.vercel.app/api/yahoo?record=1"
 
   index:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name == 'schedule' || !inputs.backfill
     runs-on: ubuntu-latest
     timeout-minutes: 3
     concurrency:
@@ -24,10 +29,10 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Build historical roundup index
-        run: curl --fail-with-body -sS --max-time 55 "https://romnoa.vercel.app/api/search?index=1"
+        run: curl --fail-with-body -sS --retry 2 --retry-max-time 90 --max-time 55 "https://romnoa.vercel.app/api/search?index=1"
 
   backfill:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.backfill
     runs-on: ubuntu-latest
     timeout-minutes: 90
     concurrency:

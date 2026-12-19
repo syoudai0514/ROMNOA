@@ -583,11 +583,19 @@ export default function App() {
                 onClick={() => navigate(id)}
                 className={tab === id ? "active" : ""}
                 aria-current={tab === id ? "page" : undefined}
+                aria-label={label}
+                aria-describedby={
+                  id === "saved" && prefs.saved.length > 0
+                    ? "desktop-saved-count"
+                    : undefined
+                }
               >
                 <Icon size={20} strokeWidth={1.7} />
                 {label}
                 {id === "saved" && prefs.saved.length > 0 && (
-                  <span className="nav-count">{prefs.saved.length}</span>
+                  <span className="nav-count" id="desktop-saved-count">
+                    {prefs.saved.length}
+                  </span>
                 )}
               </button>
             ))}
