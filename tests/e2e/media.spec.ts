@@ -9,6 +9,72 @@ test.beforeEach(async ({ page }) => {
 });
 const mp4 =
   "https://video.twimg.com/amplify_video/2032037106206588929/vid/avc1/720x1002/CZFfVK_dQmbjSAyr.mp4";
+
+test("a denied roundup image shows the publisher cover and can be retried", async ({
+  page,
+}) => {
+  const article = feed.articles[2];
+  const body = "https://pbs.twimg.com/media/ArticlePhoto.jpg";
+  const cover = "https://livedoor.blogimg.jp/amosaic/imgs/1/2/cover.jpg";
+  const animation = await readFile("tests/fixtures/animation.gif");
+  let bodyAvailable = false;
+  await page.route(body, (route) =>
+    bodyAvailable
+      ? route.fulfill({ contentType: "image/gif", body: animation })
+      : route.fulfill({ status: 403 }),
+  );
+  await page.route(cover, (route) =>
+    route.fulfill({ contentType: "image/gif", body: animation }),
+  );
+  await page.route("**/api/articles", (route) =>
+    route.fulfill({ json: { ...feed, articles: [article] } }),
+  );
+  await page.route("**/api/reader?**", (route) =>
+    route.fulfill({
+      json: {
+        ...readerFixture(article),
+        blocks: [
+          { type: "image", role: "cover", url: cover, alt: "見出し画像" },
+          { type: "image", url: body, alt: "本文画像" },
+        ],
+      },
+    }),
+  );
+  await page.goto("/");
+  await page
+    .getByRole("group", { name: "配信チャンネル" })
+    .getByRole("button", { name: "まとめ", exact: true })
+    .click();
+  await page
+    .getByTestId("article-row")
+    .getByRole("button", { name: /^記事を開く/ })
+    .click();
+
+  const gallery = page.getByRole("region", { name: "この記事の画像" });
+  await expect(gallery.getByRole("status")).toHaveText(
+    "本文の画像を読み込めなかったため、見出し画像を表示しています。",
+  );
+  await expect(gallery.getByRole("img", { name: "見出し画像" })).toHaveJSProperty(
+    "naturalWidth",
+    48,
+  );
+  await gallery.getByRole("button", { name: "見出し画像を拡大" }).click();
+  const viewer = page.getByRole("dialog", { name: "記事画像の拡大表示" });
+  await expect(viewer.getByRole("img", { name: "見出し画像" })).toHaveJSProperty(
+    "naturalWidth",
+    48,
+  );
+  await viewer.getByRole("button", { name: "拡大画像を閉じて戻る" }).click();
+
+  bodyAvailable = true;
+  await gallery.getByRole("button", { name: "画像を再読み込み" }).click();
+  await expect(gallery.getByRole("img", { name: "本文画像" })).toHaveJSProperty(
+    "naturalWidth",
+    48,
+  );
+  await expect(gallery.getByRole("status")).toHaveCount(0);
+});
+
 test("MP4 actually plays inline and GIF changes frames without external navigation", async ({
   page,
 }) => {

@@ -3,41 +3,71 @@ import { ArrowLeft, ArrowRight, Expand } from "lucide-react";
 
 export type Picture = { url: string; alt: string; role?: "cover" | "body" };
 
-function Picture({
+function GalleryPicture({
   picture,
+  coverFallback,
+  index,
+  total,
   onOpen,
-  eager,
 }: {
   picture: Picture;
-  onOpen: () => void;
-  eager: boolean;
+  coverFallback?: Picture;
+  index: number;
+  total: number;
+  onOpen: (picture: Picture) => void;
 }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [picture.url]);
-  return failed ? (
-    <p className="reader-image-placeholder" role="status">
-      この画像を読み込めませんでした。
-    </p>
-  ) : (
-    <button
-      className="article-picture"
-      onClick={onOpen}
-      aria-label={`${picture.alt}を拡大`}
-    >
-      <img
-        src={picture.url}
-        alt={picture.alt}
-        loading={eager ? "eager" : "lazy"}
-        fetchPriority={eager ? "high" : "auto"}
-        decoding="async"
-        referrerPolicy="no-referrer"
-        onError={() => setFailed(true)}
-      />
-      <span className="picture-expand">
-        <Expand size={15} aria-hidden="true" />
-        拡大
-      </span>
-    </button>
+  const [failure, setFailure] = useState<{
+    pictureUrl: string;
+    coverUrl?: string;
+  } | null>(null);
+  const primaryFailed = failure?.pictureUrl === picture.url;
+  const coverFailed = primaryFailed && failure.coverUrl === coverFallback?.url;
+  const fallback = primaryFailed && !coverFailed ? coverFallback : undefined;
+  const displayed = fallback || picture;
+  const caption = displayed.role === "cover" ? "記事の見出し画像" : "記事内の画像";
+
+  return (
+    <figure>
+      {primaryFailed && (
+        <div className="reader-image-placeholder">
+          <span role="status">
+            {fallback
+              ? "本文の画像を読み込めなかったため、見出し画像を表示しています。"
+              : "この画像を読み込めませんでした。"}
+          </span>{" "}
+          <button className="text-button" onClick={() => setFailure(null)}>
+            画像を再読み込み
+          </button>
+        </div>
+      )}
+      {(!primaryFailed || fallback) && (
+        <button
+          className="article-picture"
+          onClick={() => onOpen(displayed)}
+          aria-label={`${displayed.alt}を拡大`}
+        >
+          <img
+            key={displayed.url}
+            src={displayed.url}
+            alt={displayed.alt}
+            loading={fallback || index === 0 ? "eager" : "lazy"}
+            fetchPriority={index === 0 ? "high" : "auto"}
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() =>
+              setFailure({ pictureUrl: picture.url, coverUrl: fallback?.url })
+            }
+          />
+          <span className="picture-expand">
+            <Expand size={15} aria-hidden="true" />
+            拡大
+          </span>
+        </button>
+      )}
+      <figcaption>
+        {caption}{!fallback && ` ${index + 1} / ${total}`}
+      </figcaption>
+    </figure>
   );
 }
 
@@ -162,9 +192,18 @@ export function ImageViewer({
   );
 }
 
-export function ArticleImages({ pictures }: { pictures: Picture[] }) {
+export function ArticleImages({
+  pictures,
+  coverFallback,
+}: {
+  pictures: Picture[];
+  coverFallback?: Picture;
+}) {
   const [index, setIndex] = useState(0);
-  const [expanded, setExpanded] = useState<number | null>(null);
+  const [expanded, setExpanded] = useState<{
+    index: number;
+    fallback?: Picture;
+  } | null>(null);
   const touch = useRef<{ x: number; y: number } | null>(null);
   const current = Math.min(index, pictures.length - 1);
   useEffect(() => {
@@ -216,19 +255,19 @@ export function ArticleImages({ pictures }: { pictures: Picture[] }) {
             move(end.clientX < start.x ? 1 : -1);
         }}
       >
-        <figure>
-          <Picture
-            picture={pictures[current]}
-            eager={current === 0}
-            onOpen={() => setExpanded(current)}
-          />
-          <figcaption>
-            {pictures[current].role === "cover"
-              ? "記事の見出し画像"
-              : "記事内の画像"}{" "}
-            {current + 1} / {pictures.length}
-          </figcaption>
-        </figure>
+        <GalleryPicture
+          picture={pictures[current]}
+          coverFallback={coverFallback}
+          index={current}
+          total={pictures.length}
+          onOpen={(picture) =>
+            setExpanded({
+              index: current,
+              fallback:
+                picture.url === pictures[current].url ? undefined : picture,
+            })
+          }
+        />
       </div>
       {pictures.length > 1 && (
         <>
@@ -280,10 +319,10 @@ export function ArticleImages({ pictures }: { pictures: Picture[] }) {
       )}
       {expanded !== null && (
         <ImageViewer
-          pictures={pictures}
-          initial={expanded}
+          pictures={expanded.fallback ? [expanded.fallback] : pictures}
+          initial={expanded.fallback ? 0 : expanded.index}
           onClose={(selected) => {
-            setIndex(selected);
+            setIndex(expanded.fallback ? expanded.index : selected);
             setExpanded(null);
           }}
         />
