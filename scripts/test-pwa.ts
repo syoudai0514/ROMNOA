@@ -18,6 +18,7 @@ try {
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  await page.route(/\/api\/yahoo(?:-topics)?(?:\?|$)/, (route) => route.abort());
   await page.route("**/api/articles", (route) => route.fulfill({ json: feed }));
   await page.route("**/api/reader**", (route) => {
     const id = new URL(route.request().url()).searchParams.get("article");
@@ -28,7 +29,11 @@ try {
         : { status: 404, json: { error: "missing" } },
     );
   });
+  const roundupChannel = page
+    .getByRole("group", { name: "配信チャンネル" })
+    .getByRole("button", { name: "まとめ", exact: true });
   await page.goto("http://127.0.0.1:4174/");
+  await roundupChannel.click();
   await expect(page.getByTestId("article-row").first()).toBeVisible();
   await page
     .getByTestId("article-row")
@@ -63,6 +68,7 @@ try {
   await page.unroute("**/api/reader**");
   await context.setOffline(true);
   await page.reload();
+  await roundupChannel.click();
   await expect(
     page.getByText(
       "オフラインです。端末に残っている記事と保存内容を表示します。",
