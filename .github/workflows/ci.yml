@@ -1,6 +1,7 @@
 name: ROMNOA checks
 on:
   push:
+    branches: [main]
   pull_request:
 permissions:
   contents: read

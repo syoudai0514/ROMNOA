@@ -68,6 +68,9 @@ export function Reader({
   const allPictures = reading.document ? readerPictures(reading.document) : [];
   const bodyPictures = allPictures.filter((b) => b.role !== "cover");
   const pictures = bodyPictures.length ? bodyPictures : allPictures;
+  const coverFallback = bodyPictures.length
+    ? allPictures.find((picture) => picture.role === "cover")
+    : undefined;
   const videos = reading.document ? readerVideos(reading.document) : [];
   const socialPosts = reading.document
     ? readerSocialPosts(reading.document)
@@ -379,7 +382,11 @@ export function Reader({
                     </p>
                   )}
                   {pictures.length > 0 ? (
-                    <ArticleImages key={article.id} pictures={pictures} />
+                    <ArticleImages
+                      key={article.id}
+                      pictures={pictures}
+                      coverFallback={coverFallback}
+                    />
                   ) : videos.length === 0 && youtubeVideos.length === 0 && socialPosts.length === 0 ? (
                     <p className="reader-image-placeholder">
                       この記事で表示できる画像は見つかりませんでした。判定保留の画像は読み込んでいません。
