@@ -18,10 +18,15 @@ const clean = (s: unknown, limit = 2000) =>
         .slice(0, limit)
     : "";
 
-async function read(url: string, accept: string, fetcher: typeof fetch) {
+async function read(
+  url: string,
+  accept: string,
+  fetcher: typeof fetch,
+  timeoutMs = 8000,
+) {
   const res = await fetcher(url, {
     redirect: "error",
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(timeoutMs),
     headers: {
       Accept: accept,
       "Accept-Language": "ja,en;q=0.8",
@@ -210,6 +215,52 @@ export function parseInstagramEmbed(html: string, url: string): SocialPost {
   });
 }
 
+const xOEmbedSchema = z.object({
+  url: z.string(),
+  author_name: z.string(),
+  html: z.string(),
+});
+
+function parseXOEmbed(json: string, url: string): SocialPost {
+  const data = xOEmbedSchema.parse(JSON.parse(json));
+  const linked = socialPostUrl(data.url);
+  if (
+    linked?.provider !== "X" ||
+    linked.url.split("/").pop() !== url.split("/").pop()
+  )
+    throw Error("post_mismatch");
+  const handle = linked.url.split("/")[3];
+
+  const doc = parseDocument(data.html, { decodeEntities: true });
+  const quote = DomUtils.findOne(
+    (node) =>
+      node.name === "blockquote" &&
+      (node.attribs.class || "").split(/\s+/).includes("twitter-tweet"),
+    doc.children,
+  );
+  const paragraph =
+    quote && DomUtils.findOne((node) => node.name === "p", quote.children);
+  if (!paragraph) throw Error("post_unavailable");
+
+  const plainText = (node: (typeof paragraph.children)[number]): string => {
+    if (node.type === "text") return node.data;
+    if (node.type !== "tag" || node.name === "template") return "";
+    if (node.name === "br") return "\n";
+    return node.children.map(plainText).join("");
+  };
+  const text = clean(paragraph.children.map(plainText).join(""), 1200);
+  if (!text) throw Error("post_unavailable");
+  return socialPostSchema.parse({
+    provider: "X",
+    url,
+    text,
+    textOnly: true,
+    author: clean(data.author_name, 100),
+    handle: handle === "i" ? "" : handle,
+    media: [],
+  });
+}
+
 export async function fetchSocialPost(
   url: string,
   fetcher: typeof fetch = fetchPublicPhoto,
@@ -218,12 +269,25 @@ export async function fetchSocialPost(
   if (!post || post.url !== url) throw Error("invalid_post");
   if (post.provider === "X") {
     const id = url.split("/").pop()!;
-    const json = await read(
-      `https://cdn.syndication.twimg.com/tweet-result?${new URLSearchParams({ id, lang: "ja", token: xToken(id) })}`,
-      "application/json",
-      fetcher,
-    );
-    return parseXPost(json, url);
+    try {
+      const json = await read(
+        `https://cdn.syndication.twimg.com/tweet-result?${new URLSearchParams({ id, lang: "ja", token: xToken(id) })}`,
+        "application/json",
+        fetcher,
+        5500,
+      );
+      return parseXPost(json, url);
+    } catch {
+      // The official oEmbed response can still provide the quote when media data is unavailable.
+      const query = new URLSearchParams({ url, omit_script: "true" });
+      const json = await read(
+        `https://publish.x.com/oembed?${query}`,
+        "application/json",
+        fetcher,
+        5500,
+      );
+      return parseXOEmbed(json, url);
+    }
   }
   const html = await read(`${url}embed/captioned/`, "text/html", fetcher);
   return parseInstagramEmbed(html, url);
@@ -245,7 +309,7 @@ function cacheAdapter() {
         if (memory.size > 200) memory.delete(memory.keys().next().value!);
       },
     };
-  const cache = getCache({ namespace: "romnoa-social-v1" });
+  const cache = getCache({ namespace: "romnoa-social-v2" });
   return {
     get: async (k: string) => {
       const p = entrySchema.safeParse(await cache.get(k));
@@ -267,11 +331,11 @@ export class SocialService {
     if (active) return active;
     const work = (async () => {
       const old = await this.cache.get(url).catch(() => undefined);
-      // Signed Instagram media URLs expire; keep successes for an hour only.
+      // Retry text-only results sooner so media can return when X recovers.
       if (
         old &&
         this.now() - old.at >= 0 &&
-        this.now() - old.at < (old.post ? 3600000 : 300000)
+        this.now() - old.at < (old.post && !old.post.textOnly ? 3600000 : 300000)
       ) {
         if (old.post) return old.post;
         throw Error("post_unavailable");
