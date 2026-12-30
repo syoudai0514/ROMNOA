@@ -21,6 +21,7 @@ export const socialPostSchema = z.object({
   author: z.string().max(100),
   handle: z.string().max(30),
   text: z.string().max(1200),
+  textOnly: z.literal(true).optional(),
   createdAt: z.iso.datetime().optional(),
   media: z
     .array(

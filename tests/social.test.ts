@@ -119,6 +119,38 @@ describe("in-app SNS posts without login", () => {
       fetchSocialPost("https://twitter.com/user/status/1234567890123", fetcher),
     ).rejects.toThrow("invalid_post");
   });
+  it("shows the official X quote when the media endpoint returns 403", async () => {
+    const seen: string[] = [];
+    const embed = {
+      url: xUrl,
+      author_name: "投稿者",
+      html: '<blockquote class="twitter-tweet"><p>猫の写真<br>撮影 &amp; 公開<script>ignored()</script></p></blockquote>',
+    };
+    const fetcher: typeof fetch = async (input, init) => {
+      expect(init?.redirect).toBe("error");
+      const target = new URL(String(input));
+      seen.push(target.origin);
+      if (target.hostname === "cdn.syndication.twimg.com")
+        return new Response(null, { status: 403 });
+      expect(target.pathname).toBe("/oembed");
+      expect(target.searchParams.get("url")).toBe(xUrl);
+      expect(target.searchParams.get("omit_script")).toBe("true");
+      return Response.json(embed);
+    };
+    await expect(fetchSocialPost(xUrl, fetcher)).resolves.toEqual({
+      provider: "X",
+      url: xUrl,
+      author: "投稿者",
+      handle: "user",
+      text: "猫の写真\n撮影 & 公開",
+      textOnly: true,
+      media: [],
+    });
+    expect(seen).toEqual(["https://cdn.syndication.twimg.com", "https://publish.x.com"]);
+
+    embed.url = "https://x.com/user/status/1111111111111";
+    await expect(fetchSocialPost(xUrl, fetcher)).rejects.toThrow("post_mismatch");
+  });
   it("rejects arbitrary URLs, supports an explicit disabled mode and caches results", async () => {
     let calls = 0;
     const memory = new Map<string, any>();
